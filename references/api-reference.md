@@ -75,6 +75,19 @@ Returns ranked web search results without LLM synthesis.
 | `max_tokens_per_page` | number | no | 256–2048 tokens per page, default 1024 |
 | `country` | string | no | ISO 3166-1 alpha-2 code for regional results (e.g. `"US"`, `"GB"`) |
 
+### Example
+
+```bash
+curl -s --max-time 30 https://api.perplexity.ai/search \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "latest AI breakthroughs 2026",
+    "max_results": 5,
+    "country": "US"
+  }' | jq .
+```
+
 ---
 
 ## Structured Output
@@ -106,118 +119,165 @@ Works with all Sonar models.
 
 ---
 
-## Python Examples
+## curl + jq Examples
 
-### Using OpenAI Client (Recommended)
+### Basic Research Query
 
-```python
-from openai import OpenAI
-import os
-
-client = OpenAI(
-    api_key=os.getenv("PERPLEXITY_API_KEY"),
-    base_url="https://api.perplexity.ai"
-)
-
-response = client.chat.completions.create(
-    model="sonar-pro",
-    messages=[
-        {"role": "system", "content": "Provide accurate, well-sourced information."},
-        {"role": "user", "content": "What are the latest advances in fusion energy?"}
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "system", "content": "Provide accurate, well-sourced information."},
+      {"role": "user", "content": "What are the latest advances in fusion energy?"}
     ],
-    max_tokens=2000,
-    temperature=0.3
-)
-
-content = response.choices[0].message.content
-citations = response.citations  # list of source URLs
+    "temperature": 0.3,
+    "max_tokens": 2000
+  }' | jq -r '.choices[0].message.content'
 ```
 
-### Using requests
+### Extract Content + Citations Together
 
-```python
-import requests, os
+```bash
+RESPONSE=$(curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "system", "content": "Provide accurate, well-sourced information."},
+      {"role": "user", "content": "What are the latest advances in fusion energy?"}
+    ],
+    "temperature": 0.3
+  }')
 
-response = requests.post(
-    "https://api.perplexity.ai/chat/completions",
-    headers={
-        "Authorization": f"Bearer {os.getenv('PERPLEXITY_API_KEY')}",
-        "Content-Type": "application/json"
-    },
-    json={
-        "model": "sonar-pro",
-        "messages": [
-            {"role": "system", "content": "Provide accurate, well-sourced information."},
-            {"role": "user", "content": "What are the latest advances in fusion energy?"}
-        ],
-        "temperature": 0.3
-    },
-    timeout=90
-)
+# Response text
+echo "$RESPONSE" | jq -r '.choices[0].message.content'
 
-result = response.json()
-content = result["choices"][0]["message"]["content"]
-citations = result.get("citations", [])
+# Numbered citations
+echo "$RESPONSE" | jq -r '.citations // [] | to_entries[] | "[\(.key + 1)] \(.value)"'
+
+# Search results with titles
+echo "$RESPONSE" | jq -r '.search_results // [] | .[] | "- \(.title): \(.url)"'
 ```
 
-### Async Usage
+### Domain-Filtered Search
 
-```python
-from openai import AsyncOpenAI
-
-client = AsyncOpenAI(
-    api_key=os.getenv("PERPLEXITY_API_KEY"),
-    base_url="https://api.perplexity.ai"
-)
-
-response = await client.chat.completions.create(
-    model="sonar-pro",
-    messages=[...],
-    temperature=0.3
-)
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "user", "content": "Recent papers on transformer architectures"}
+    ],
+    "temperature": 0.3,
+    "search_domain_filter": ["arxiv.org", "scholar.google.com"],
+    "search_recency_filter": "month"
+  }' | jq -r '.choices[0].message.content'
 ```
 
-### Search API
+### Deep Research (Long Timeout)
 
-```python
-response = requests.post(
-    "https://api.perplexity.ai/search",
-    headers={
-        "Authorization": f"Bearer {os.getenv('PERPLEXITY_API_KEY')}",
-        "Content-Type": "application/json"
-    },
-    json={
-        "query": "latest AI breakthroughs 2026",
-        "max_results": 5,
-        "country": "US"
-    },
-    timeout=30
-)
+```bash
+curl -s --max-time 300 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-deep-research",
+    "messages": [
+      {"role": "system", "content": "Conduct thorough research with citations."},
+      {"role": "user", "content": "Comprehensive analysis of the global EV battery supply chain"}
+    ],
+    "temperature": 0.3
+  }' | jq -r '.choices[0].message.content'
 ```
 
----
+### Reasoning with Think-Tag Stripping
 
-## Multi-Turn Conversations
+```bash
+curl -s --max-time 90 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-reasoning-pro",
+    "messages": [
+      {"role": "user", "content": "Compare the economic viability of green hydrogen vs blue hydrogen"}
+    ],
+    "temperature": 0.3
+  }' | jq -r '.choices[0].message.content' | sed 's/<think>.*<\/think>//g'
+```
 
-Maintain context by appending messages:
+### Parallel Queries
 
-```python
-messages = [
-    {"role": "system", "content": "You are a research assistant."},
-    {"role": "user", "content": "Explain CRISPR gene editing."},
-    {"role": "assistant", "content": "<previous response>"},
-    {"role": "user", "content": "What are the latest clinical trials using it?"}
-]
+Run multiple research queries concurrently:
+
+```bash
+# Launch in parallel
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"sonar-pro","messages":[{"role":"user","content":"Query 1"}],"temperature":0.3}' \
+  > /tmp/result1.json &
+
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"sonar-pro","messages":[{"role":"user","content":"Query 2"}],"temperature":0.3}' \
+  > /tmp/result2.json &
+
+wait
+jq -r '.choices[0].message.content' /tmp/result1.json /tmp/result2.json
+```
+
+### Multi-Turn Conversation
+
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "system", "content": "You are a research assistant."},
+      {"role": "user", "content": "Explain CRISPR gene editing."},
+      {"role": "assistant", "content": "CRISPR (Clustered Regularly Interspaced Short Palindromic Repeats) is..."},
+      {"role": "user", "content": "What are the latest clinical trials using it?"}
+    ],
+    "temperature": 0.3
+  }' | jq -r '.choices[0].message.content'
+```
+
+### Building JSON Payloads Dynamically with jq
+
+When the query contains special characters or is built dynamically:
+
+```bash
+QUERY="What's the impact of tariffs on semiconductor prices?"
+jq -n --arg q "$QUERY" '{
+  model: "sonar-pro",
+  messages: [
+    {role: "system", content: "Provide accurate, well-sourced information."},
+    {role: "user", content: $q}
+  ],
+  temperature: 0.3
+}' | curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d @- | jq -r '.choices[0].message.content'
 ```
 
 ---
 
 ## Error Handling
 
-- **Timeouts**: Use 30s for quick queries, 90s+ for deep research. `sonar-deep-research` may need 300s.
-- **Rate limits**: Implement exponential backoff on 429 responses.
-- **Auth errors (401)**: Verify `PERPLEXITY_API_KEY` is set and valid.
-- **Reasoning model output**: `sonar-reasoning-pro` may include `<think>...</think>` tags — strip them if not needed.
+- **Timeouts**: Use 30s for quick queries, 60s for sonar-pro, 300s for sonar-deep-research
+- **Rate limits (429)**: Back off and retry
+- **Auth errors (401)**: Verify `PERPLEXITY_API_KEY` is set and valid
+- **Reasoning model output**: `sonar-reasoning-pro` may include `<think>...</think>` tags — strip with `sed`
 
 ## Temperature Guide
 

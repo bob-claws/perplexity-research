@@ -1,5 +1,5 @@
 ---
-name: perplexity-researcher
+name: perplexity-research
 description: >
   Conduct real-time web research using the Perplexity Sonar API. Searches the live web, synthesizes
   findings with citations, and supports fact-checking, deep research, and complex analysis.
@@ -16,7 +16,7 @@ Use the Perplexity Sonar API to answer questions with real-time web search and c
 ## Prerequisites
 
 - `PERPLEXITY_API_KEY` environment variable must be set
-- Python 3.8+ with `openai` package (or use `requests`/`curl`)
+- `curl` and `jq` available in PATH
 
 ## Model Selection
 
@@ -35,131 +35,122 @@ Default to `sonar-pro` unless the user explicitly needs deep research or advance
 
 ### 1. Frame the Query
 
-Write a clear, specific system prompt and user message:
-
-```python
-messages = [
-    {"role": "system", "content": "You are an expert researcher. Provide accurate, well-sourced information with specific data points and dates."},
-    {"role": "user", "content": "What are the most significant breakthroughs in solid-state batteries in the past 6 months?"}
-]
-```
-
-**System prompt tips:**
+Write a clear, specific system prompt and user message. System prompt tips:
 - State the role and expertise area
 - Request citations and specificity
 - Specify output format if needed (bullet points, structured analysis, etc.)
 
 ### 2. Call the API
 
-```python
-from openai import OpenAI
-import os
-
-client = OpenAI(
-    api_key=os.getenv("PERPLEXITY_API_KEY"),
-    base_url="https://api.perplexity.ai"
-)
-
-response = client.chat.completions.create(
-    model="sonar-pro",
-    messages=messages,
-    temperature=0.3,
-    max_tokens=2000
-)
-
-content = response.choices[0].message.content
-citations = response.citations  # list of source URLs
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "system", "content": "You are an expert researcher. Provide accurate, well-sourced information with specific data points and dates."},
+      {"role": "user", "content": "What are the most significant breakthroughs in solid-state batteries in the past 6 months?"}
+    ],
+    "temperature": 0.3
+  }' | jq .
 ```
 
-Or with curl:
+### 3. Extract Content and Citations
 
 ```bash
-curl -s https://api.perplexity.ai/chat/completions \
+# Extract the response text
+... | jq -r '.choices[0].message.content'
+
+# Extract citations as a numbered list
+... | jq -r '.citations // [] | to_entries[] | "[\(.key + 1)] \(.value)"'
+```
+
+Save the full response to a variable to extract both:
+
+```bash
+RESPONSE=$(curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "model": "sonar-pro", "messages": [...], "temperature": 0.3 }')
+
+echo "$RESPONSE" | jq -r '.choices[0].message.content'
+echo "$RESPONSE" | jq -r '.citations // [] | to_entries[] | "[\(.key + 1)] \(.value)"'
+```
+
+Present research findings with inline citation references (e.g., "According to [1], ...") and list all sources at the end.
+
+### 4. Follow-Up Research (Multi-Turn)
+
+Build a multi-turn conversation by including prior messages in the array:
+
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "sonar-pro",
+    "messages": [
+      {"role": "system", "content": "You are an expert researcher."},
+      {"role": "user", "content": "Explain CRISPR gene editing."},
+      {"role": "assistant", "content": "CRISPR is..."},
+      {"role": "user", "content": "What are the latest clinical trials using it?"}
+    ],
+    "temperature": 0.3
+  }' | jq -r '.choices[0].message.content'
+```
+
+## Narrowing Search Scope
+
+Use these request body fields to focus results:
+
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
   -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "sonar-pro",
     "messages": [
       {"role": "system", "content": "Provide accurate, well-sourced information."},
-      {"role": "user", "content": "Your research question here"}
+      {"role": "user", "content": "Recent papers on transformer architectures"}
     ],
-    "temperature": 0.3
-  }'
-```
-
-### 3. Extract and Present Citations
-
-Always include citations from the response. The `citations` field contains source URLs:
-
-```python
-# Format citations for the user
-for i, url in enumerate(citations, 1):
-    print(f"[{i}] {url}")
-```
-
-Present research findings with inline citation references (e.g., "According to [1], ...") and list all sources at the end.
-
-### 4. Follow-Up Research
-
-For multi-turn research, append previous messages to maintain context:
-
-```python
-messages.append({"role": "assistant", "content": content})
-messages.append({"role": "user", "content": "What companies are leading this space?"})
-
-response = client.chat.completions.create(
-    model="sonar-pro",
-    messages=messages,
-    temperature=0.3
-)
-```
-
-## Narrowing Search Scope
-
-Use these parameters to focus results:
-
-- **Domain filter**: `search_domain_filter=["arxiv.org", "nature.com"]` — restrict to specific sites
-- **Recency filter**: `search_recency_filter="week"` — limit to recent results (`"day"`, `"week"`, `"month"`, `"year"`)
-
-Pass these as extra fields in the API request body (not supported via OpenAI client — use `requests` directly):
-
-```python
-import requests
-
-requests.post("https://api.perplexity.ai/chat/completions", json={
-    "model": "sonar-pro",
-    "messages": messages,
     "temperature": 0.3,
-    "search_domain_filter": ["pubmed.ncbi.nlm.nih.gov", "scholar.google.com"],
+    "search_domain_filter": ["arxiv.org", "scholar.google.com"],
     "search_recency_filter": "month"
-}, headers={
-    "Authorization": f"Bearer {os.getenv('PERPLEXITY_API_KEY')}",
-    "Content-Type": "application/json"
-}, timeout=60)
+  }' | jq -r '.choices[0].message.content'
 ```
+
+- **`search_domain_filter`**: array of domains to restrict search to
+- **`search_recency_filter`**: `"day"`, `"week"`, `"month"`, or `"year"`
 
 ## Structured Output
 
-For structured data extraction (Tier 3+ accounts), use `response_format`:
+For structured data extraction (Tier 3+ accounts), add `response_format`:
 
-```python
-response = requests.post("https://api.perplexity.ai/chat/completions", json={
+```bash
+curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
+  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
     "model": "sonar-pro",
-    "messages": messages,
+    "messages": [
+      {"role": "user", "content": "Summarize the current state of quantum computing"}
+    ],
+    "temperature": 0.3,
     "response_format": {
-        "type": "json_schema",
-        "json_schema": {
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "summary": {"type": "string"},
-                    "key_findings": {"type": "array", "items": {"type": "string"}},
-                    "sources_quality": {"type": "string"}
-                }
-            }
+      "type": "json_schema",
+      "json_schema": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "summary": {"type": "string"},
+            "key_findings": {"type": "array", "items": {"type": "string"}},
+            "sources_quality": {"type": "string"}
+          }
         }
+      }
     }
-}, headers=headers, timeout=60)
+  }' | jq -r '.choices[0].message.content' | jq .
 ```
 
 ## Temperature Guide
@@ -175,17 +166,16 @@ response = requests.post("https://api.perplexity.ai/chat/completions", json={
 
 `sonar-reasoning-pro` may include `<think>...</think>` tags with internal reasoning. Strip them before presenting to the user:
 
-```python
-import re
-clean = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
+```bash
+... | jq -r '.choices[0].message.content' | sed 's/<think>.*<\/think>//g'
 ```
 
 ## Error Handling
 
-- **Timeouts**: `sonar-deep-research` can take minutes — use 300s timeout
-- **Rate limits (429)**: Back off exponentially and retry
+- **Timeouts**: `sonar-deep-research` can take minutes — use `--max-time 300`
+- **Rate limits (429)**: Back off and retry
 - **Auth errors (401)**: Check that `PERPLEXITY_API_KEY` is set and valid
 
 ## Full API Reference
 
-For complete parameter details, search API, async patterns, and advanced examples, see [references/api-reference.md](references/api-reference.md).
+For complete parameter details, search API, and advanced examples, see [references/api-reference.md](references/api-reference.md).
