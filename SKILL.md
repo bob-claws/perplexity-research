@@ -1,41 +1,53 @@
 ---
 name: perplexity-research
 description: >
-  Conduct real-time web research using the Perplexity Sonar API. Searches the live web, synthesizes
+  Conduct real-time web research using the Perplexity API. Searches the live web, synthesizes
   findings with citations, and supports fact-checking, deep research, and complex analysis.
   Use when the user needs current information, sourced research, fact verification, literature
   discovery, market analysis, or any task requiring up-to-date web knowledge with citations.
   Also use when asked to "look up", "research", "search the web", "fact-check", or "find recent
   information about" a topic.
+user-invocable: true
+metadata:
+  openclaw:
+    requires:
+      bins: ["node"]
+      env: ["PERPLEXITY_API_KEY"]
 ---
 
 # Perplexity Researcher
 
-Use the Perplexity Sonar API to answer questions with real-time web search and cited sources.
+Use the Perplexity API to answer questions with real-time web search and cited sources.
 
 ## Prerequisites
 
 - `PERPLEXITY_API_KEY` environment variable must be set
-- `curl` and `jq` available in PATH
+- `node` (v22+) available in PATH
 
-## Model Selection
+## Endpoints
 
-Pick the model based on task complexity:
+| Endpoint | Use Case |
+|----------|----------|
+| `/v1/responses` | Research with presets, model routing, tools, reasoning |
+| `/search` | Raw web search results without LLM synthesis |
 
-| Task | Model | Timeout |
-|------|-------|---------|
-| Quick factual lookup | `sonar` | 30s |
-| General research **(default)** | `sonar-pro` | 60s |
-| Deep comprehensive research | `sonar-deep-research` | 300s |
-| Complex reasoning & analysis | `sonar-reasoning-pro` | 90s |
+## Preset Selection
 
-Default to `sonar-pro` unless the user explicitly needs deep research or advanced reasoning.
+Use presets for common research modes:
+
+| Task | Preset | Timeout |
+|------|--------|---------|
+| Quick factual lookup | `fast-search` | 30s |
+| General research **(default)** | `pro-search` | 60s |
+| Deep comprehensive research | `deep-research` | 300s |
+
+Default to `pro-search`. Or specify a model directly with `provider/model` format (e.g., `openai/gpt-4o`).
 
 ## Research Workflow
 
 ### 1. Frame the Query
 
-Write a clear, specific system prompt and user message. System prompt tips:
+Write a clear, specific input. Use `instructions` for system-level guidance:
 - State the role and expertise area
 - Request citations and specificity
 - Specify output format if needed (bullet points, structured analysis, etc.)
@@ -43,139 +55,197 @@ Write a clear, specific system prompt and user message. System prompt tips:
 ### 2. Call the API
 
 ```bash
-curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
-  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "sonar-pro",
-    "messages": [
-      {"role": "system", "content": "You are an expert researcher. Provide accurate, well-sourced information with specific data points and dates."},
-      {"role": "user", "content": "What are the most significant breakthroughs in solid-state batteries in the past 6 months?"}
-    ],
-    "temperature": 0.3
-  }' | jq .
+node --input-type=module <<'JS'
+const res = await fetch("https://api.perplexity.ai/v1/responses", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    input: "What are the most significant breakthroughs in solid-state batteries in the past 6 months?",
+    preset: "pro-search",
+    instructions: "You are an expert researcher. Provide accurate, well-sourced information with specific data points and dates."
+  }),
+  signal: AbortSignal.timeout(60_000)
+});
+const data = await res.json();
+console.log(JSON.stringify(data, null, 2));
+JS
 ```
 
 ### 3. Extract Content and Citations
 
 ```bash
-# Extract the response text
-... | jq -r '.choices[0].message.content'
+node --input-type=module <<'JS'
+const res = await fetch("https://api.perplexity.ai/v1/responses", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    input: "Latest advances in fusion energy",
+    preset: "pro-search",
+    instructions: "Provide accurate, well-sourced information."
+  }),
+  signal: AbortSignal.timeout(60_000)
+});
+const data = await res.json();
 
-# Extract citations as a numbered list
-... | jq -r '.citations // [] | to_entries[] | "[\(.key + 1)] \(.value)"'
+// Response text
+const text = data.output?.find(o => o.type === "message")?.content[0]?.text;
+console.log(text);
+
+// Citations (unique URLs from annotations)
+const urls = [...new Set(
+  data.output
+    ?.filter(o => o.type === "message")
+    .flatMap(o => o.content)
+    .flatMap(c => c.annotations ?? [])
+    .map(a => a.url)
+)];
+urls.forEach(u => console.log(u));
+
+// Search results with titles
+data.output
+  ?.filter(o => o.type === "search_results")
+  .flatMap(o => o.results)
+  .forEach(r => console.log(`[${r.id}] ${r.title}: ${r.url}`));
+JS
 ```
 
-Save the full response to a variable to extract both:
+Present findings with inline citation references and list all sources at the end.
+
+### 4. Multi-Turn Research
+
+Build multi-turn conversations by including prior messages in the input array:
 
 ```bash
-RESPONSE=$(curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
-  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{ "model": "sonar-pro", "messages": [...], "temperature": 0.3 }')
-
-echo "$RESPONSE" | jq -r '.choices[0].message.content'
-echo "$RESPONSE" | jq -r '.citations // [] | to_entries[] | "[\(.key + 1)] \(.value)"'
-```
-
-Present research findings with inline citation references (e.g., "According to [1], ...") and list all sources at the end.
-
-### 4. Follow-Up Research (Multi-Turn)
-
-Build a multi-turn conversation by including prior messages in the array:
-
-```bash
-curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
-  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "sonar-pro",
-    "messages": [
-      {"role": "system", "content": "You are an expert researcher."},
-      {"role": "user", "content": "Explain CRISPR gene editing."},
-      {"role": "assistant", "content": "CRISPR is..."},
-      {"role": "user", "content": "What are the latest clinical trials using it?"}
+node --input-type=module <<'JS'
+const res = await fetch("https://api.perplexity.ai/v1/responses", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    input: [
+      { type: "message", role: "user", content: "Explain CRISPR gene editing." },
+      { type: "message", role: "assistant", content: "CRISPR is..." },
+      { type: "message", role: "user", content: "What are the latest clinical trials using it?" }
     ],
-    "temperature": 0.3
-  }' | jq -r '.choices[0].message.content'
+    preset: "pro-search",
+    instructions: "You are an expert researcher."
+  }),
+  signal: AbortSignal.timeout(60_000)
+});
+const data = await res.json();
+console.log(data.output?.find(o => o.type === "message")?.content[0]?.text);
+JS
 ```
 
 ## Narrowing Search Scope
 
-Use these request body fields to focus results:
+Use the `web_search` tool with filters:
 
 ```bash
-curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
-  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "sonar-pro",
-    "messages": [
-      {"role": "system", "content": "Provide accurate, well-sourced information."},
-      {"role": "user", "content": "Recent papers on transformer architectures"}
-    ],
-    "temperature": 0.3,
-    "search_domain_filter": ["arxiv.org", "scholar.google.com"],
-    "search_recency_filter": "month"
-  }' | jq -r '.choices[0].message.content'
-```
-
-- **`search_domain_filter`**: array of domains to restrict search to
-- **`search_recency_filter`**: `"day"`, `"week"`, `"month"`, or `"year"`
-
-## Structured Output
-
-For structured data extraction (Tier 3+ accounts), add `response_format`:
-
-```bash
-curl -s --max-time 60 https://api.perplexity.ai/chat/completions \
-  -H "Authorization: Bearer $PERPLEXITY_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "sonar-pro",
-    "messages": [
-      {"role": "user", "content": "Summarize the current state of quantum computing"}
-    ],
-    "temperature": 0.3,
-    "response_format": {
-      "type": "json_schema",
-      "json_schema": {
-        "schema": {
-          "type": "object",
-          "properties": {
-            "summary": {"type": "string"},
-            "key_findings": {"type": "array", "items": {"type": "string"}},
-            "sources_quality": {"type": "string"}
-          }
-        }
+node --input-type=module <<'JS'
+const res = await fetch("https://api.perplexity.ai/v1/responses", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    input: "Recent papers on transformer architectures",
+    model: "openai/gpt-4o",
+    tools: [{
+      type: "web_search",
+      filters: {
+        search_domain_filter: ["arxiv.org", "scholar.google.com"],
+        search_recency_filter: "month"
       }
-    }
-  }' | jq -r '.choices[0].message.content' | jq .
+    }]
+  }),
+  signal: AbortSignal.timeout(60_000)
+});
+const data = await res.json();
+console.log(data.output?.find(o => o.type === "message")?.content[0]?.text);
+JS
 ```
 
-## Temperature Guide
+Filters:
+- **`search_domain_filter`**: array of domains to restrict search (max 20)
+- **`search_recency_filter`**: `"hour"`, `"day"`, `"week"`, `"month"`, or `"year"`
+- **Date range**: `search_after_date_filter`, `search_before_date_filter` (MM/DD/YYYY format)
 
-| Use Case | Temperature |
-|----------|-------------|
-| Fact-checking, verification | 0.1–0.3 |
-| Research, analysis (default) | 0.3 |
-| Summarization | 0.5 |
-| Exploratory, brainstorming | 0.7–1.0 |
+## Advanced Features
 
-## Handling Reasoning Model Output
+- **Reasoning control**: Add `"reasoning": {"effort": "high"}` for complex analysis
+- **Research depth**: Add `"max_steps": 5` to control research loop iterations (1-10)
+- **Model fallbacks**: Use `"models": ["openai/gpt-4o", "xai/grok-4-1"]` for automatic fallback chains (max 5)
+- **Structured output**: Add `"response_format"` with JSON schema — see [references/api-reference.md](references/api-reference.md)
+- **Language preference**: Add `"language_preference": "es"` for non-English responses
+- **URL fetching**: Add `{"type": "fetch_url", "max_urls": 5}` to tools array
+- **Image input**: Use `{"type": "input_image", "image_url": "..."}` in content parts
 
-`sonar-reasoning-pro` may include `<think>...</think>` tags with internal reasoning. Strip them before presenting to the user:
+## Building Dynamic Queries
+
+When queries contain special characters or are built dynamically, `JSON.stringify` handles escaping automatically:
 
 ```bash
-... | jq -r '.choices[0].message.content' | sed 's/<think>.*<\/think>//g'
+node --input-type=module <<'JS'
+const query = "What's the impact of tariffs on semiconductor prices?";
+const res = await fetch("https://api.perplexity.ai/v1/responses", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    input: query,
+    preset: "pro-search"
+  }),
+  signal: AbortSignal.timeout(60_000)
+});
+const data = await res.json();
+console.log(data.output?.find(o => o.type === "message")?.content[0]?.text);
+JS
 ```
+
+## Raw Web Search (No LLM)
+
+Use `/search` for raw results without synthesis:
+
+```bash
+node --input-type=module <<'JS'
+const res = await fetch("https://api.perplexity.ai/search", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.PERPLEXITY_API_KEY}`,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    query: "latest AI breakthroughs 2026",
+    max_results: 5,
+    search_mode: "web"
+  }),
+  signal: AbortSignal.timeout(30_000)
+});
+const data = await res.json();
+data.results?.forEach(r => console.log(`- ${r.title}: ${r.url}`));
+JS
+```
+
+Search modes: `"web"` (default), `"academic"`, `"sec"` (SEC filings).
 
 ## Error Handling
 
-- **Timeouts**: `sonar-deep-research` can take minutes — use `--max-time 300`
+- **Timeouts**: Use 30s for fast-search, 60s for pro-search, 300s for deep-research
 - **Rate limits (429)**: Back off and retry
 - **Auth errors (401)**: Check that `PERPLEXITY_API_KEY` is set and valid
 
 ## Full API Reference
 
-For complete parameter details, search API, and advanced examples, see [references/api-reference.md](references/api-reference.md).
+For complete parameter details, response structures, streaming, and advanced examples, see [references/api-reference.md](references/api-reference.md).
